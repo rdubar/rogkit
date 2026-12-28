@@ -2,6 +2,7 @@
 
 import shutil
 import subprocess
+import tarfile
 
 import pytest
 
@@ -230,3 +231,25 @@ def test_7z_ask_rejects_mismatch_or_empty(monkeypatch, tmp_path, answers):
     (tmp_path / "f.txt").write_text("x")
     assert seal.main(["--7z", "--ask", "f.txt"]) == 1
     assert not list(tmp_path.glob("*.7z"))
+
+
+@needs_age
+@pytest.mark.parametrize("with_password", [True, False])
+def test_age_leaves_out_the_owner(tmp_path, keypair, with_password):
+    key, pub = keypair
+    age = shutil.which("age")
+    src = tmp_path / "folder"
+    src.mkdir()
+    (src / "note.txt").write_text("hi")
+    out, plain = tmp_path / "x.age", tmp_path / "x.tar.gz"
+    if with_password:
+        seal.seal_age_password(src, out, age, "a_password_1")
+        code, said = seal.run_with_passphrase([age, "-d", "-o", str(plain), str(out)], "a_password_1")
+        assert code == 0, said
+    else:
+        seal.seal_age(src, out, age, ["-r", pub])
+        subprocess.run([age, "-d", "-i", str(key), "-o", str(plain), str(out)], check=True)
+    with tarfile.open(plain) as tar:
+        members = tar.getmembers()
+    assert [m.name for m in members] == ["folder", "folder/note.txt"]
+    assert {(m.uid, m.gid, m.uname, m.gname) for m in members} == {(0, 0, "", "")}

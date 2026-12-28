@@ -225,12 +225,19 @@ def run_with_passphrase(args: list[str], password: str) -> tuple[int, str]:
 # --------------------------------------------------------------------------- age
 
 
+def drop_owner(info: tarfile.TarInfo) -> tarfile.TarInfo:
+    """Tar filter: leave out the account and group that own the file."""
+    info.uid = info.gid = 0
+    info.uname = info.gname = ""
+    return info
+
+
 def seal_age_password(src: Path, out: Path, age: str, password: str) -> None:
     """tar+gzip src, then encrypt it with age using password."""
     with tempfile.TemporaryDirectory(prefix="seal-") as tmp:
         plain = Path(tmp) / "data.tar.gz"
         with tarfile.open(plain, "w:gz") as tar:
-            tar.add(src, arcname=src.name)
+            tar.add(src, arcname=src.name, filter=drop_owner)
         try:
             code, said = run_with_passphrase([age, "-p", "-o", str(out), str(plain)], password)
         except BaseException:
@@ -249,7 +256,7 @@ def seal_age(src: Path, out: Path, age: str, key_args: list[str] | None = None) 
     try:
         try:
             with tarfile.open(fileobj=proc.stdin, mode="w|gz") as tar:
-                tar.add(src, arcname=src.name)
+                tar.add(src, arcname=src.name, filter=drop_owner)
         except BrokenPipeError:
             pass
         finally:
