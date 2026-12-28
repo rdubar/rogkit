@@ -15,6 +15,7 @@ Backends: age (default, https://age-encryption.org) or 7-Zip with encrypted head
 from __future__ import annotations
 
 import argparse
+import getpass
 import os
 import platform
 import pty
@@ -167,6 +168,20 @@ def make_password(length: int = PASSWORD_LENGTH) -> str:
     return gen.generate_and_store_password()
 
 
+def ask_password(confirm: bool = False) -> str:
+    """Ask for a password at the terminal without showing it; twice if confirm.
+
+    7-Zip needs this: a bare -p means an empty password, and leaving -p out makes it
+    prompt on stdout, which we hide.
+    """
+    password = getpass.getpass("Password: ")
+    if not password:
+        raise RuntimeError("no password given")
+    if confirm and getpass.getpass("Confirm password: ") != password:
+        raise RuntimeError("the passwords don't match; nothing was written")
+    return password
+
+
 def run_with_passphrase(args: list[str], password: str) -> tuple[int, str]:
     """Run age in a pseudo-terminal, typing password at each passphrase prompt.
 
@@ -270,21 +285,19 @@ def open_age(sealed: Path, dest: Path, age: str, key_args: list[str] | None = No
 # --------------------------------------------------------------------------- 7z
 
 
-def seal_7z(src: Path, out: Path, sz: str, password: str | None = None) -> None:
+def seal_7z(src: Path, out: Path, sz: str, password: str) -> None:
     """Pack src into an encrypted 7z with encrypted headers (names hidden)."""
-    pw = f"-p{password}" if password else "-p"
-    run = subprocess.run([sz, "a", "-t7z", "-mhe=on", pw, str(out), src.name],
+    run = subprocess.run([sz, "a", "-t7z", "-mhe=on", f"-p{password}", str(out), src.name],
                          cwd=src.parent, stdout=subprocess.DEVNULL)
     if run.returncode != 0:
         out.unlink(missing_ok=True)
         raise RuntimeError("7-Zip did not finish; nothing was written")
 
 
-def open_7z(sealed: Path, dest: Path, sz: str, password: str | None = None) -> list[Path]:
+def open_7z(sealed: Path, dest: Path, sz: str, password: str) -> list[Path]:
     """Extract an encrypted 7z into dest."""
-    pw = f"-p{password}" if password else "-p"
     with tempfile.TemporaryDirectory(dir=dest, prefix=".seal-") as tmp:
-        run = subprocess.run([sz, "x", pw, f"-o{tmp}", str(sealed)], stdout=subprocess.DEVNULL)
+        run = subprocess.run([sz, "x", f"-p{password}", f"-o{tmp}", str(sealed)], stdout=subprocess.DEVNULL)
         if run.returncode != 0:
             raise RuntimeError("7-Zip could not open it (wrong password?)")
         return move_out(Path(tmp), dest)
@@ -414,8 +427,11 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"error: {target.name} needs {kind}, which isn't installed.\n\n{install_help()}",
                       file=sys.stderr)
                 return 1
-            opener = open_age if kind == "age" else open_7z
-            for path in opener(target, dest, chosen[1]):
+            if kind == "age":
+                opened = open_age(target, dest, chosen[1])
+            else:
+                opened = open_7z(target, dest, chosen[1], ask_password())
+            for path in opened:
                 _print_message(f"Opened: {path}", style="green")
             return 0
 
@@ -434,13 +450,13 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 seal_age(target, out, binary)
         else:
-            seal_7z(target, out, binary, password)
+            seal_7z(target, out, binary, password or ask_password(confirm=True))
         report_sealed(kind, out, password)
         return 0
     except (RuntimeError, FileExistsError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, EOFError):
         print("\ncancelled", file=sys.stderr)
         return 130
 

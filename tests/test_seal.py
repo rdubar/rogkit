@@ -189,3 +189,44 @@ def test_main_generates_password_and_prints_instructions(monkeypatch, tmp_path, 
     printed = capsys.readouterr().out
     assert f"age -d {calls['out'].name} | tar -xzf -" in printed
     assert calls["pw"] in printed
+
+
+@needs_7z
+def test_main_7z_ask_then_decrypt(monkeypatch, tmp_path):
+    """--7z --ask locks with the typed password, and seal -d opens it with the same one."""
+    typed = []
+    monkeypatch.setattr(seal.getpass, "getpass", lambda prompt="": typed.append(prompt) or "my own pw")
+    monkeypatch.setattr("rogkit_package.bin.clipboard.copy_to_clipboard", lambda *a, **k: False)
+    monkeypatch.setenv("ROGKIT_CWD", str(tmp_path))
+    (tmp_path / "f.txt").write_text("secret")
+    (tmp_path / "out").mkdir()
+    assert seal.main(["--7z", "--ask", "f.txt"]) == 0
+    assert len(typed) == 2  # asked, then confirmed
+    sealed = next(tmp_path.glob("*.7z"))
+    assert seal.main(["-d", "-o", "out", sealed.name]) == 0
+    assert len(typed) == 3
+    assert (tmp_path / "out" / "f.txt").read_text() == "secret"
+
+
+@needs_7z
+def test_7z_wrong_password_fails_cleanly(tmp_path):
+    src = tmp_path / "note.txt"
+    src.write_text("hi")
+    out = tmp_path / "x.7z"
+    seal.seal_7z(src, out, seal.find_7z(), password="right")
+    dest = tmp_path / "dest"
+    dest.mkdir()
+    with pytest.raises(RuntimeError):
+        seal.open_7z(out, dest, seal.find_7z(), password="wrong")
+    assert list(dest.iterdir()) == []
+
+
+@pytest.mark.parametrize("answers", [["one", "two"], [""]])
+def test_7z_ask_rejects_mismatch_or_empty(monkeypatch, tmp_path, answers):
+    replies = iter(answers)
+    monkeypatch.setattr(seal, "find_7z", lambda: "/bin/7zz")
+    monkeypatch.setattr(seal.getpass, "getpass", lambda prompt="": next(replies))
+    monkeypatch.setenv("ROGKIT_CWD", str(tmp_path))
+    (tmp_path / "f.txt").write_text("x")
+    assert seal.main(["--7z", "--ask", "f.txt"]) == 1
+    assert not list(tmp_path.glob("*.7z"))
